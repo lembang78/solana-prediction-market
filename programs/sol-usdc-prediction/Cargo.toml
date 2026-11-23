@@ -1,0 +1,25 @@
+[package]
+name = "sol-usdc-prediction"
+version = "0.1.0"
+description = "Binary SOL/USDC prediction market — V1 for the Solana Perps & Prediction Markets hackathon"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "sol_usdc_prediction"
+
+[features]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+cpi = ["no-entrypoint"]
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+default = []
+
+[dependencies]
+anchor-lang = { version = "0.31.1", features = ["init-if-needed"] }
+anchor-spl = "0.31.1"
+pyth-sdk-solana = "=0.10.0"
+# base16ct 1.x requires Rust edition 2024 (Cargo 1.85+), but the Solana 2.3
+# SBF toolchain ships Cargo 1.84. Pin to the last 0.2 release.
+base16ct = "=0.2.0"
