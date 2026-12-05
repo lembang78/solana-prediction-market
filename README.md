@@ -59,7 +59,10 @@ That's it. No order book, no leverage, no mainnet money.
 ## Frontend
 
 `frontend/index.html` + `frontend/app.js` (plain HTML/JS, `@solana/web3.js`
-1.98.0 + `@solana/spl-token` 0.4.9 via unpkg, Phantom wallet on devnet).
+1.98.0 + `@solana/spl-token` 0.4.9 + `buffer` 6.0.3, all vendored locally
+under `frontend/vendor/` — no CDN; the unpkg URLs for the spl-token iife
+bundle 404 and the buffer package is CommonJS, so loading them from a CDN
+breaks the page, see `frontend/vendor/README.md`). Phantom wallet on devnet.
 
 - Live SOL price from Pyth Hermes (polls every 5 s) next to the strike, with
   a simple price chart (last 60 polls) and a **"YES is winning / NO is
