@@ -10,7 +10,7 @@ the Pyth SOL/USD oracle decides at expiry, winners split the whole pool
 pro-rata (parimutuel). No AMM curve in V1 — the pool is the prize.
 
 ## Links (fill in before submitting)
-- GitHub repo: <TODO: public repo URL after push>
+- GitHub repo: https://github.com/lembang78/solana-prediction-market (public, pushed 6 Dec 2026)
 - Live demo: _not available yet — see "Known limitation" below_
 - Demo video (max 3 min): <TODO: Roby's video link>
 - Program (devnet): `CikM9yX2oYeZWGdnH2BM1B9mSYFoB2vSYcVBPPiP9Wan`
