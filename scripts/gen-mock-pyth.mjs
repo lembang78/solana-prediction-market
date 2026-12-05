@@ -31,6 +31,12 @@ const FEED = "H6ARHf6YXhGYeQfUzQNGk6rDNnLBQKrenN712K4AQJEG";
 const mantissa = BigInt(process.argv[2] || "19025000000");
 const expo = Number(process.argv[3] || "-8");
 
+// resolve() now requires a live, fresh price (MAX_PRICE_AGE_SECONDS = 120s),
+// so the fixture's timestamp must be "now". Regenerate this file immediately
+// before starting the test validator (see README § Tests); a fixture
+// generated hours ago will fail resolve() with StalePythPrice.
+const nowSec = BigInt(Math.floor(Date.now() / 1000));
+
 const data = Buffer.alloc(SIZE);
 data.writeUInt32LE(0xa1b2c3d4, 0);
 data.writeUInt32LE(2, 4);
@@ -51,13 +57,13 @@ data.writeBigInt64LE(0n, 72);
 data.writeBigInt64LE(1n, 80);
 data.writeBigInt64LE(1n, 88);
 // timestamp @96
-data.writeBigInt64LE(0n, 96);
+data.writeBigInt64LE(nowSec, 96);
 data.writeUInt8(1, 104); // min_pub
 // prod @112, next @144: zeros
 data.writeBigUInt64LE(0n, 176); // prev_slot
 data.writeBigInt64LE(mantissa, 184); // prev_price
 data.writeBigUInt64LE(0n, 192); // prev_conf
-data.writeBigInt64LE(0n, 200); // prev_timestamp
+data.writeBigInt64LE(nowSec, 200); // prev_timestamp
 // agg PriceInfo @208
 data.writeBigInt64LE(mantissa, 208); // price
 data.writeBigUInt64LE(0n, 216); // conf

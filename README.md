@@ -96,7 +96,13 @@ by `scripts/gen-mock-pyth.mjs` into `tests/fixtures/mock-pyth.json` and
 loaded by the validator at the real feed address (see
 `Anchor.toml` `[test.validator] account`).
 
+`resolve()` now requires a live, fresh price (Trading status, published
+within 120 s), so **regenerate the fixture immediately before starting
+the validator** — a fixture generated hours ago fails with
+`StalePythPrice`:
+
 ```bash
+node scripts/gen-mock-pyth.mjs
 # Start a validator manually (anchor's built-in one needs UDP, see below),
 # then run the suite against it:
 solana-test-validator --ledger /tmp/sol-test-ledger --reset --quiet \

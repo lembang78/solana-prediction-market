@@ -15,12 +15,19 @@
 
 use anchor_lang::prelude::*;
 use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer};
-use pyth_sdk_solana::{load_price_feed_from_account_info, PriceFeed};
+use pyth_sdk_solana::state::{load_price_account, PriceStatus, SolanaPriceAccount};
 
 declare_id!("CikM9yX2oYeZWGdnH2BM1B9mSYFoB2vSYcVBPPiP9Wan");
 
 /// USDC has 6 decimals: 1 share costs exactly 1 USDC.
 pub const SHARE_PRICE: u64 = 1_000_000;
+/// Pyth oracle program (same address on devnet and mainnet).
+pub const PYTH_PROGRAM_ID: Pubkey = pubkey!("FsJ3A3u2vn5cTVofAjvy6y5kwABJAqYWpe4975bi2ep");
+/// Max age of the Pyth price used at resolve time (seconds). Pyth publishes
+/// every slot, so a price older than this is stale or halted. The localnet
+/// mock fixture must be regenerated just before the test validator starts
+/// (see scripts/gen-mock-pyth.mjs) so its timestamp is inside this window.
+pub const MAX_PRICE_AGE_SECONDS: u64 = 120;
 /// Max length of the market question string.
 pub const MAX_QUESTION_LEN: usize = 200;
 
@@ -43,6 +50,17 @@ pub mod sol_usdc_prediction {
         require!(strike_price > 0, ErrorCode::BadStrike);
         let now = Clock::get()?.unix_timestamp;
         require!(expiry > now, ErrorCode::BadExpiry);
+        // F1/F7: only a real Pyth feed account and a 6-decimal USDC mint can
+        // be recorded. A garbage feed would brick resolution, and a mint
+        // with other decimals would break "1 share = 1 USDC".
+        require!(
+            ctx.accounts.pyth_feed.owner == &PYTH_PROGRAM_ID,
+            ErrorCode::BadPythFeed
+        );
+        require!(
+            ctx.accounts.usdc_mint.decimals == 6,
+            ErrorCode::BadMint
+        );
 
         let market = &mut ctx.accounts.market;
         market.creator = ctx.accounts.creator.key();
@@ -100,17 +118,39 @@ pub mod sol_usdc_prediction {
     }
 
     /// Resolve the market after expiry by reading the Pyth SOL/USD feed.
-    /// Anyone can call this. YES wins iff Pyth price > strike at resolve time.
+    /// Anyone can call this. YES wins iff the (live, fresh) Pyth price is
+    /// > strike at resolve time.
     pub fn resolve(ctx: Context<Resolve>) -> Result<()> {
         let market = &mut ctx.accounts.market;
         require!(!market.resolved, ErrorCode::AlreadyResolved);
-        let now = Clock::get()?.unix_timestamp;
+        let clock = Clock::get()?;
+        let now = clock.unix_timestamp;
         require!(now >= market.expiry, ErrorCode::TooEarlyToResolve);
 
-        let feed: PriceFeed = load_price_feed_from_account_info(&ctx.accounts.pyth_feed)
+        // F1 is enforced by the `address = market.pyth_feed` constraint on
+        // the Resolve account struct: only the feed recorded at creation
+        // can resolve this market.
+        // F3: the feed must be live (Trading) and fresh. `to_price_feed`
+        // silently falls back to the previous price when the feed is not
+        // Trading, so check the raw account status explicitly first.
+        let data = ctx
+            .accounts
+            .pyth_feed
+            .try_borrow_data()
             .map_err(|_| ErrorCode::BadPythFeed)?;
-        let price = feed.get_price_unchecked();
+        let price_account = load_price_account::<32, ()>(&data)
+            .map_err(|_| ErrorCode::BadPythFeed)?;
+        require!(
+            price_account.agg.status == PriceStatus::Trading,
+            ErrorCode::StalePythPrice
+        );
+        let feed = SolanaPriceAccount::account_info_to_feed(&ctx.accounts.pyth_feed)
+            .map_err(|_| ErrorCode::BadPythFeed)?;
+        let price = feed
+            .get_price_no_older_than(now, MAX_PRICE_AGE_SECONDS)
+            .ok_or(ErrorCode::StalePythPrice)?;
         let price_usd_1e6 = pyth_to_1e6(price.price, price.expo)?;
+        require!(price_usd_1e6 > 0, ErrorCode::BadPythPrice);
         market.outcome_yes = price_usd_1e6 > market.strike_price;
         market.resolved = true;
 
@@ -124,7 +164,8 @@ pub mod sol_usdc_prediction {
     }
 
     /// Winners claim their pro-rata share of the whole pool.
-    /// payout = shares * vault_balance / total_winning_shares.
+    /// payout = shares * pool / total_winning_shares, where pool is the
+    /// fixed total sold (total_yes + total_no) * 1 USDC.
     pub fn claim(ctx: Context<Claim>) -> Result<()> {
         let market = &ctx.accounts.market;
         require!(market.resolved, ErrorCode::NotResolved);
@@ -147,11 +188,21 @@ pub mod sol_usdc_prediction {
         };
         require!(total_winning > 0, ErrorCode::NoWinningShares);
 
-        let vault_balance = ctx.accounts.vault.amount;
-        let payout = (position.shares as u128)
-            .checked_mul(vault_balance as u128)
-            .and_then(|v| v.checked_div(total_winning as u128))
-            .ok_or(ErrorCode::MathError)? as u64;
+        // F2: pay from the FIXED pool (total shares sold * 1 USDC), not the
+        // live vault balance. The vault shrinks with every claim while the
+        // winning total never decreases, so the old formula underpaid every
+        // winner after the first and stranded the rest in the vault.
+        let pool = (market.total_yes_shares as u128)
+            .checked_add(market.total_no_shares as u128)
+            .and_then(|total| total.checked_mul(SHARE_PRICE as u128))
+            .ok_or(ErrorCode::MathError)?;
+        let payout = u64::try_from(
+            (position.shares as u128)
+                .checked_mul(pool)
+                .and_then(|v| v.checked_div(total_winning as u128))
+                .ok_or(ErrorCode::MathError)?,
+        )
+        .map_err(|_| ErrorCode::MathError)?;
         require!(payout > 0, ErrorCode::MathError);
 
         position.claimed = true;
@@ -397,7 +448,11 @@ pub struct Resolve<'info> {
     )]
     pub market: Account<'info, Market>,
 
-    /// CHECK: validated by pyth-sdk-solana (owner + data layout).
+    /// CHECK: pinned to the feed recorded at creation (F1) via the
+    /// `address = market.pyth_feed` constraint; only that feed can resolve
+    /// this market. The handler additionally checks the feed is live
+    /// (Trading) and fresh.
+    #[account(address = market.pyth_feed)]
     pub pyth_feed: AccountInfo<'info>,
 }
 
@@ -549,6 +604,12 @@ pub enum ErrorCode {
     BadPythFeed,
     #[msg("Pyth feed has no price")]
     NoPythPrice,
+    #[msg("Pyth price is stale or the feed is not trading")]
+    StalePythPrice,
+    #[msg("Pyth price is not positive")]
+    BadPythPrice,
+    #[msg("Mint must have 6 decimals (USDC)")]
+    BadMint,
     #[msg("Math overflow")]
     MathError,
 }

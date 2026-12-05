@@ -83,10 +83,18 @@ describe("sol-usdc-prediction", () => {
   }
 
   function positionPda(owner: PublicKey, isYes: boolean): PublicKey {
+    return positionPdaFor(marketPda, owner, isYes);
+  }
+
+  function positionPdaFor(
+    market: PublicKey,
+    owner: PublicKey,
+    isYes: boolean
+  ): PublicKey {
     const [pda] = PublicKey.findProgramAddressSync(
       [
         Buffer.from("position"),
-        marketPda.toBuffer(),
+        market.toBuffer(),
         owner.toBuffer(),
         Buffer.from([isYes ? 1 : 0]),
       ],
@@ -246,6 +254,26 @@ describe("sol-usdc-prediction", () => {
     }
   });
 
+  it("rejects resolve with the wrong Pyth feed (F1)", async () => {
+    // Anchor checks the `address = market.pyth_feed` constraint before the
+    // handler runs, so this fails even before expiry — with a constraint
+    // error, not TooEarlyToResolve. Any other account (here: the USDC mint)
+    // must be rejected, or anyone could pick the outcome.
+    try {
+      await program.methods
+        .resolve()
+        .accounts({
+          caller: provider.wallet.publicKey,
+          market: marketPda,
+          pythFeed: usdcMint,
+        })
+        .rpc();
+      assert.fail("expected ConstraintAddress error");
+    } catch (e: any) {
+      assert.include(e.toString(), "ConstraintAddress");
+    }
+  });
+
   it("resolves YES (Pyth $190.25 > strike $180) and alice claims the pool", async () => {
     await sleep(11_000); // wait past the 10s expiry
     await program.methods
@@ -315,5 +343,105 @@ describe("sol-usdc-prediction", () => {
     } catch (e: any) {
       assert.match(e.toString(), /MarketResolved|MarketExpired/);
     }
+  });
+
+  it("two winners split the pool exactly (F2)", async () => {
+    // Second market: alice and bob BOTH buy YES. Each holds 5 of 10 winning
+    // shares, so each must claim exactly 5 USDC — the old formula paid the
+    // second claimer against the already-shrunk vault and stranded the rest.
+    const marketId2 = new anchor.BN(2);
+    const [marketPda2] = PublicKey.findProgramAddressSync(
+      [
+        Buffer.from("market"),
+        provider.wallet.publicKey.toBuffer(),
+        marketId2.toArrayLike(Buffer, "le", 8),
+      ],
+      program.programId
+    );
+    const [vaultPda2] = PublicKey.findProgramAddressSync(
+      [Buffer.from("vault"), marketPda2.toBuffer()],
+      program.programId
+    );
+
+    const now = Math.floor(Date.now() / 1000);
+    await program.methods
+      .createMarket(
+        marketId2,
+        "Will SOL/USDC be above $180 at expiry? (2)",
+        new anchor.BN(180_000_000),
+        new anchor.BN(now + 10)
+      )
+      .accounts({
+        creator: provider.wallet.publicKey,
+        market: marketPda2,
+        vault: vaultPda2,
+        usdcMint,
+        pythFeed: PYTH_SOL_USD_FEED,
+      })
+      .rpc();
+
+    await program.methods
+      .buyYes(new anchor.BN(usdc(5)))
+      .accounts({
+        user: alice.publicKey,
+        market: marketPda2,
+        vault: vaultPda2,
+        position: positionPdaFor(marketPda2, alice.publicKey, true),
+        userUsdc: aliceUsdc,
+      })
+      .signers([alice])
+      .rpc();
+    await program.methods
+      .buyYes(new anchor.BN(usdc(5)))
+      .accounts({
+        user: bob.publicKey,
+        market: marketPda2,
+        vault: vaultPda2,
+        position: positionPdaFor(marketPda2, bob.publicKey, true),
+        userUsdc: bobUsdc,
+      })
+      .signers([bob])
+      .rpc();
+
+    assert.equal(await tokenBalance(vaultPda2), usdc(10));
+
+    await sleep(11_000); // wait past expiry
+    await program.methods
+      .resolve()
+      .accounts({
+        caller: provider.wallet.publicKey,
+        market: marketPda2,
+        pythFeed: PYTH_SOL_USD_FEED,
+      })
+      .rpc();
+
+    // Balances before claiming market 2: alice 1020 (1000 - 10 + 30), bob 980.
+    await program.methods
+      .claim()
+      .accounts({
+        user: alice.publicKey,
+        market: marketPda2,
+        vault: vaultPda2,
+        position: positionPdaFor(marketPda2, alice.publicKey, true),
+        userUsdc: aliceUsdc,
+      })
+      .signers([alice])
+      .rpc();
+    assert.equal(await tokenBalance(aliceUsdc), usdc(1020));
+
+    await program.methods
+      .claim()
+      .accounts({
+        user: bob.publicKey,
+        market: marketPda2,
+        vault: vaultPda2,
+        position: positionPdaFor(marketPda2, bob.publicKey, true),
+        userUsdc: bobUsdc,
+      })
+      .signers([bob])
+      .rpc();
+    // Bob (second claimer) must get his full 5, not the underpaid 2-3.
+    assert.equal(await tokenBalance(bobUsdc), usdc(980));
+    assert.equal(await tokenBalance(vaultPda2), 0);
   });
 });
