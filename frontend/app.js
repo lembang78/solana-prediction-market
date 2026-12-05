@@ -16,7 +16,7 @@ const CONFIG = {
   programId: "CikM9yX2oYeZWGdnH2BM1B9mSYFoB2vSYcVBPPiP9Wan",
   // Set after the first market is created on devnet (or pass ?market=<pda>).
   marketPda: "11111111111111111111111111111111",
-  usdcMint: "4zMMC9srt5Ri5X14GAgXhaHii3LjmKjWQpB5iHnZ5y", // Circle devnet USDC
+  usdcMint: "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU", // Circle devnet USDC (verified on devnet: 6 decimals)
   pythSolUsdFeedId:
     "0xef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed03b2f6cb5e48c1d3bdaa1d5",
   hermes:

@@ -1,8 +1,10 @@
 # SOL/USDC Prediction Market — "Will SOL be above $X?"
 
 A binary prediction market on Solana for the **Solana "Perps and Prediction
-Markets" hackathon** (deadline **6 Dec 2026**; 1st $50,000 / 2nd $30,000 /
-3rd $20,000). One market, one question, devnet USDC, real Pyth oracle price.
+Markets" hackathon** (submissions close **Tue 8 Dec 2026 16:00 ET = Wed 9 Dec
+2026 04:00 WIB**; total **$51,000**, 1st **$9,900** — verified live from
+https://hackathons.solana.com/hackathons/perps-and-prediction-markets on
+6 Dec 2026). One market, one question, devnet USDC, real Pyth oracle price.
 
 ## The demo story (30 seconds)
 
@@ -26,18 +28,33 @@ That's it. No order book, no leverage, no mainnet money.
     1 USDC (1,000,000 base units). USDC moves into a vault PDA owned by the
     market; each trader gets a Position PDA per side.
   - `resolve()` — anyone can call after expiry. Reads the Pyth SOL/USD
-    price (`pyth-sdk-solana`, unchecked agg price), converts mantissa/exponent
+    price (`pyth-sdk-solana` 0.10.0); the feed must be live (Trading status)
+    and fresh (published within 120 s), and the price must be positive —
+    otherwise `StalePythPrice` / `BadPythPrice`. Converts mantissa/exponent
     to 1e6 scale, sets `outcome_yes = price > strike`.
-  - `claim()` — winners only. Payout = `shares × vault balance /
-    total winning shares` (parimutuel). Losers get `LosingSide`.
+  - `claim()` — winners only. Payout = `shares × fixed pool /
+    total winning shares`, where the fixed pool is total shares sold ×
+    1 USDC (parimutuel). Losers get `LosingSide`.
 - **Pricing rule (documented):** fixed 1 USDC per share; the market's
   implied probability is the share split — `P(YES) = yes_shares /
   (yes_shares + no_shares)`. No AMM curve in V1; the pool is the prize.
 - **Program ID:** `CikM9yX2oYeZWGdnH2BM1B9mSYFoB2vSYcVBPPiP9Wan`
-  (devnet, not yet deployed — see below).
-- **Pyth SOL/USD feed (devnet):** `H6ARHf6YXhGYeQfUzQNGk6rDNnLBQKrenN712K4AQJEG`
-  (program `FsJ3A3u2vn5cTVofAjvy6y5kwABJAqYWpe4975bi2ep`).
-- **Devnet USDC mint:** `4zMMC9srt5Ri5X14GAgXhaHii3LjmKjWQpB5iHnZ5y`.
+  — **DEPLOYED on devnet 6 Dec 2026** (slot 529843970, tx
+  `93wddK5Digz91spaKAyrtPQEUbFMC1MpeVVKGcemHvsCbuhpe46RpDVikC9vMYNEqhui77T34ubBbEpBXEckj3b`,
+  ProgramData `3zbMXJCNXhfUT5DABP8ngoDyPeywvreFDCk52ZErMrU1`, upgrade authority
+  the deploy wallet). Verify: `solana program show CikM9yX2oYeZWGdnH2BM1B9mSYFoB2vSYcVBPPiP9Wan --url devnet`.
+- **Pyth SOL/USD feed:** `H6ARHf6YXhGYeQfUzQNGk6rDNnLBQKrenN712K4AQJEG`
+  (legacy program `FsJ3A3u2vn5cTVofAjvy6y5kwABJAqYWpe4975bi2ep`).
+  **⚠️ Verified 6 Dec 2026 on two devnet RPCs: neither the legacy Pyth
+  program nor this feed account exists on devnet** (the feed exists on
+  mainnet only; Pyth's devnet program is now the Pyth Core program
+  `gSbePebfvPy7tRqimPoVecS2UsBvYv46ynrzWocc92s`). V1 therefore **cannot
+  create a market on devnet** — `create_market` correctly rejects the
+  missing feed (F1). A devnet market needs a Pyth Core migration of
+  `resolve()` (see "Next steps"). The full flow is proven end-to-end
+  with LiteSVM instead (see Tests).
+- **Devnet USDC mint:** `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`
+  (Circle devnet USDC, 6 decimals, verified on devnet).
 
 ## Frontend
 
@@ -96,6 +113,22 @@ by `scripts/gen-mock-pyth.mjs` into `tests/fixtures/mock-pyth.json` and
 loaded by the validator at the real feed address (see
 `Anchor.toml` `[test.validator] account`).
 
+### End-to-end proof that actually runs here: LiteSVM (`scripts/litesvm-e2e.mjs`)
+
+The local validator cannot run on this VM at all (see blockers below), so
+the same flow is proven against the **exact deployed binary** with LiteSVM
+(in-process, no validator): create market → alice buys 10 YES / bob buys
+20 NO → resolve with the wrong feed is rejected (F1) → advance clock past
+expiry → resolve (mock $190.25 > $180 → YES) → alice claims exactly
+30 USDC (990 → 1020, vault emptied) → loser claim rejected.
+**Result 6 Dec 2026: 12 passed, 0 failed.**
+
+```bash
+mkdir -p /tmp/litesvm-e2e && cd /tmp/litesvm-e2e && npm install litesvm @solana/kit  # one-time scratch setup
+node scripts/gen-mock-pyth.mjs   # fixture must be fresh (resolve needs a price < 120 s old)
+cp scripts/litesvm-e2e.mjs /tmp/litesvm-e2e/e2e.mjs && node e2e.mjs  # run from /tmp/litesvm-e2e so the imports resolve
+```
+
 `resolve()` now requires a live, fresh price (Trading status, published
 within 120 s), so **regenerate the fixture immediately before starting
 the validator** — a fixture generated hours ago fails with
@@ -111,40 +144,52 @@ solana-test-validator --ledger /tmp/sol-test-ledger --reset --quiet \
 anchor test --skip-local-validator --skip-build --skip-deploy
 ```
 
-### Known environment blockers (23 Nov 2026, this VM)
+### Known environment blockers (updated 6 Dec 2026, this VM)
 
 - **Localnet tests cannot run on this VM.** The sandbox blocks UDP
-  (`sendto` → `Operation not permitted`), so the test validator's TPU/QUIC
-  never receives transactions: RPC reads work (`getSlot` advances, blocks
-  contain only votes), but every `sendTransaction` times out. The 4.4.1
-  validator additionally panics on `io_uring_supported()`, which the
-  sandbox also blocks. The program **compiles** (SBF `.so` built, IDL
-  generated) and the test suite is written and wired to the mock feed, but
-  it has **not yet passed end-to-end** — run it on a machine with working
-  UDP (any normal laptop/CI) before trusting the green check.
-- **Devnet deploy is blocked for now:** the devnet faucet is IP-rate-limited
-  (`solana airdrop` fails for every wallet, including fresh ones; the web
-  faucet needs a browser captcha). Deploy needs ~2.2 SOL rent for the
-  302 KB program. Retry the faucet later, then:
-  `solana program deploy target/deploy/sol_usdc_prediction.so --url devnet
-  --program-id target/deploy/sol_usdc_prediction-keypair.json`
+  (`sendto` → `Operation not permitted`), and the 4.4.1 test validator
+  panics on `assertion failed: io_uring_supported()` (io_uring is also
+  blocked). `anchor test` therefore fails 0/10 for environment reasons,
+  not code reasons. Use `scripts/litesvm-e2e.mjs` instead — it proves the
+  same flow against the deployed binary (12/12 pass, 6 Dec 2026). Run
+  `anchor test` to green on a machine with working UDP/io_uring
+  (any normal laptop/CI) before trusting the mocha suite.
+- **Devnet deploy: DONE 6 Dec 2026** (see "How it works"). What worked:
+  free Helius devnet RPC + `solana program write-buffer --use-rpc`
+  (the default TPU/UDP send path fails on this VM — 3 deploy attempts
+  died with "Data writes to account failed: Max retries exceeded" on
+  both the public RPC and Helius before `--use-rpc` fixed it), then
+  `solana program deploy --buffer … --use-rpc`. Failed buffers were
+  closed and their rent reclaimed; deploy wallet balance 5.99988 SOL
+  after deploy. The devnet faucet is IP-rate-limited (`solana airdrop`
+  fails); the deploy used the existing devnet wallet balance, no new
+  funds were needed.
 
 ## Hackathon submission checklist
 
 - [x] Public GitHub repo (push this repo; nothing secret is committed —
-      keypairs are gitignored)
-- [x] Anchor program + tests (tests need a runnable validator run — see above)
-- [ ] Live devnet demo — deploy the program, create a market, put its PDA
-      in `frontend/app.js` `CONFIG.marketPda` (or share the `?market=` link)
+      keypairs are gitignored; no RPC API keys anywhere in the repo)
+- [x] Anchor program + tests (mocha suite written; LiteSVM E2E 12/12 pass)
+- [x] Program deployed on devnet (6 Dec 2026, verified on-chain)
+- [ ] Live devnet demo market — **BLOCKED**: the legacy Pyth feed account
+      does not exist on devnet (see "How it works"); no market PDA exists
+      yet, so `frontend/app.js` `CONFIG.marketPda` is still the placeholder.
+      A Pyth Core migration of `resolve()` unblocks this.
 - [ ] Pitch video, max 3 min (Roby's job)
 - [ ] Optional 5-min technical video
 - [ ] Submit on https://hackathons.solana.com/hackathons/perps-and-prediction-markets
-      **before 6 Dec 2026** (no exact time published — submit early)
+      **before Wed 9 Dec 2026 04:00 WIB** (Tue 8 Dec 16:00 ET)
 
 ## Next steps after V1
 
-- Run `anchor test` to green on a machine with working UDP.
-- Deploy to devnet + create the first real market + set `CONFIG.marketPda`.
+- **Pyth Core migration (the one thing that unblocks a live devnet
+  market):** replace the legacy `pyth-sdk-solana` feed read in `resolve()`
+  with the Pyth Core receiver SDK (`pyth-solana-receiver-sdk`): store a
+  32-byte feed ID on the market instead of a feed account, verify a
+  signed `PriceUpdateV2` in `resolve()`, and point at the devnet Pyth
+  Core program. Then create the first real devnet market with the Circle
+  devnet USDC mint and set `CONFIG.marketPda`.
+- Run `anchor test` to green on a machine with working UDP/io_uring.
 - If the judges want more: an AMM curve (price moves with buys) instead of
   fixed 1 USDC/share, multiple markets / market list page, and a "create
   market" form in the frontend (the program already supports it; the
