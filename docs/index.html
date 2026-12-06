@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SOL/USDC Prediction Market — Will SOL beat the strike?</title>
+<style>
+  :root { --bg:#0d1117; --card:#161b22; --line:#30363d; --text:#e6edf3; --muted:#8b949e;
+          --green:#3fb950; --red:#f85149; --accent:#58a6ff; --gold:#d29922; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }
+  .wrap { max-width:960px; margin:0 auto; padding:24px 16px 64px; }
+  header { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+  h1 { font-size:26px; margin:0; }
+  .sub { color:var(--muted); margin:6px 0 0; }
+  .pill { display:inline-block; padding:4px 10px; border:1px solid var(--line); border-radius:999px; font-size:13px; color:var(--muted); }
+  .pill b { color:var(--text); }
+  button { cursor:pointer; border:0; border-radius:8px; padding:10px 16px; font-size:15px; font-weight:600; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  #connectBtn { background:var(--accent); color:#fff; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:20px; margin-top:18px; }
+  .question { font-size:22px; font-weight:700; margin:0 0 6px; }
+  .meta { color:var(--muted); font-size:14px; }
+  .price-row { display:flex; gap:16px; flex-wrap:wrap; margin-top:16px; }
+  .price-box { flex:1; min-width:200px; background:#0d1117; border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .price-box .label { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
+  .price-box .value { font-size:28px; font-weight:700; margin-top:4px; }
+  .price-box .value small { font-size:14px; color:var(--muted); }
+  .verdict { font-size:14px; margin-top:8px; }
+  .verdict .yes { color:var(--green); font-weight:700; }
+  .verdict .no { color:var(--red); font-weight:700; }
+  #chart { width:100%; height:140px; display:block; margin-top:12px; background:#0d1117; border:1px solid var(--line); border-radius:10px; }
+  .odds { display:flex; gap:12px; margin-top:16px; }
+  .odd { flex:1; border-radius:10px; padding:14px; text-align:center; }
+  .odd.yes { background:rgba(63,185,80,.14); border:1px solid var(--green); }
+  .odd.no { background:rgba(248,81,73,.12); border:1px solid var(--red); }
+  .odd .pct { font-size:30px; font-weight:800; }
+  .odd .lab { font-size:13px; color:var(--muted); }
+  .buy-row { display:flex; gap:10px; margin-top:16px; flex-wrap:wrap; align-items:center; }
+  .buy-row input { flex:1; min-width:140px; background:#0d1117; border:1px solid var(--line); color:var(--text); border-radius:8px; padding:10px 12px; font-size:15px; }
+  #buyYes { background:var(--green); color:#fff; flex:1; }
+  #buyNo { background:var(--red); color:#fff; flex:1; }
+  .steps { display:flex; gap:12px; flex-wrap:wrap; margin-top:14px; }
+  .step { flex:1; min-width:180px; }
+  .step b { display:block; font-size:15px; margin-bottom:4px; }
+  .step span { color:var(--muted); font-size:14px; line-height:1.45; }
+  .feed { list-style:none; margin:10px 0 0; padding:0; font-size:14px; }
+  .feed li { padding:8px 0; border-top:1px solid var(--line); display:flex; justify-content:space-between; gap:10px; }
+  .feed li:first-child { border-top:0; }
+  .feed .amt { font-weight:700; }
+  .muted { color:var(--muted); }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; }
+  .linkbtn { background:transparent; border:1px solid var(--line); color:var(--text); padding:8px 12px; font-size:14px; }
+  #status { margin-top:12px; font-size:14px; min-height:20px; }
+  #status.err { color:var(--red); }
+  #status.ok { color:var(--green); }
+  footer { margin-top:28px; color:var(--muted); font-size:13px; line-height:1.6; }
+  footer a { color:var(--accent); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>⚡ SOL/USDC Prediction Market</h1>
+      <p class="sub">Bet on the price of SOL. Winners split the pool. Built on Solana — judged by the market, not by us.</p>
+    </div>
+    <button id="connectBtn">Connect Wallet</button>
+  </header>
+
+  <div style="margin-top:14px">
+    <span class="pill">Network: <b id="netLabel">Devnet</b></span>
+    <span class="pill">Program: <b id="progLabel">…</b></span>
+    <span class="pill">Status: <b id="mktStatus">Loading…</b></span>
+  </div>
+
+  <section class="card">
+    <p class="question" id="question">Will SOL/USDC be above $180 at expiry?</p>
+    <p class="meta" id="marketMeta">Strike $180.00 · Expiry — · 1 share = 1 USDC</p>
+
+    <div class="price-row">
+      <div class="price-box">
+        <div class="label">Live SOL price · Pyth</div>
+        <div class="value" id="livePrice">— <small>USD</small></div>
+        <div class="verdict" id="verdict">Waiting for Pyth…</div>
+      </div>
+      <div class="price-box">
+        <div class="label">Strike price</div>
+        <div class="value" id="strikePrice">$180.00 <small>USD</small></div>
+        <div class="verdict muted">YES wins if SOL is above this at expiry.</div>
+      </div>
+    </div>
+
+    <canvas id="chart" width="900" height="140"></canvas>
+    <div class="muted" style="font-size:12px; margin-top:6px">Live SOL/USD chart — Pyth Hermes, last 60 polls (~5 min).</div>
+
+    <div class="odds">
+      <div class="odd yes"><div class="pct" id="yesPct">—%</div><div class="lab">YES · <span id="yesShares">0</span> shares</div></div>
+      <div class="odd no"><div class="pct" id="noPct">—%</div><div class="lab">NO · <span id="noShares">0</span> shares</div></div>
+    </div>
+    <div class="muted" style="margin-top:8px; font-size:13px">Pool: <b id="poolSize" style="color:var(--text)">0 USDC</b> · Payout per winning share: <b id="payoutPer" style="color:var(--text)">—</b></div>
+
+    <div class="buy-row">
+      <input id="amount" type="number" min="1" step="1" value="5" placeholder="USDC amount">
+      <button id="buyYes">Buy YES — $1/share</button>
+      <button id="buyNo">Buy NO — $1/share</button>
+    </div>
+    <div class="buy-row">
+      <button id="resolveBtn" class="linkbtn">Resolve market (after expiry)</button>
+      <button id="claimBtn" class="linkbtn">Claim winnings</button>
+      <button id="copyLinkBtn" class="linkbtn">🔗 Copy market link</button>
+    </div>
+    <div id="status"></div>
+  </section>
+
+  <section class="card">
+    <h2 style="margin:0 0 4px; font-size:18px">How it works — 3 steps</h2>
+    <div class="steps">
+      <div class="step"><b>1 · Pick a side</b><span>Buy YES if you think SOL ends above the strike, NO if below. 1 share = 1 USDC.</span></div>
+      <div class="step"><b>2 · Wait for expiry</b><span>The market locks at expiry. Anyone can resolve it — the Pyth oracle price decides, not a person.</span></div>
+      <div class="step"><b>3 · Winners split the pool</b><span>Every USDC staked goes to the winning side, split pro-rata by shares. Claim in one click.</span></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="row"><h2 style="margin:0; font-size:18px">Recent trades</h2><span class="muted" id="feedNote">on-chain · devnet</span></div>
+    <ul class="feed" id="feed"><li><span class="muted">No trades yet — be the first.</span></li></ul>
+  </section>
+
+  <footer>
+    Devnet only — play money, no real SOL. Market data: <a id="explorerLink" href="#" target="_blank" rel="noopener">Solana Explorer (devnet)</a> ·
+    Program source: <a href="https://github.com/robyrusmana/solana-prediction-market" target="_blank" rel="noopener">GitHub</a> ·
+    Price feed: Pyth SOL/USD. Built for the Solana “Perps and Prediction Markets” hackathon.
+  </footer>
+</div>
+
+<script src="vendor/web3.iife.min.js"></script>
+<script src="vendor/buffer.iife.js"></script>
+<script src="vendor/spl-token.iife.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
